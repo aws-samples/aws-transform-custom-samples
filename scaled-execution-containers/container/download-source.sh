@@ -86,5 +86,19 @@ else
     exit 1
 fi
 
+# Normalize the project directory name. It comes from the caller's URL or
+# from the top-level folder of an uploaded ZIP, and entrypoint.sh appends
+# the path to the command it eval's, so keep it to [A-Za-z0-9._-] only.
+RAW_NAME=$(cat /tmp/repo_name.txt)
+SAFE_NAME=$(printf '%s' "$RAW_NAME" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+if [[ -z "$SAFE_NAME" || "$SAFE_NAME" == "." || "$SAFE_NAME" == ".." ]]; then
+    SAFE_NAME="project"
+fi
+if [[ "$SAFE_NAME" != "$RAW_NAME" ]]; then
+    log "Renaming project directory to a shell-safe name: $SAFE_NAME"
+    mv -- "/source/$RAW_NAME" "/source/$SAFE_NAME"
+    echo "$SAFE_NAME" > /tmp/repo_name.txt
+fi
+
 log "Source code downloaded successfully to /source/"
 ls -la /source/

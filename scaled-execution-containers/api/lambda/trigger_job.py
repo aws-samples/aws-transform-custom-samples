@@ -4,42 +4,18 @@ Lambda function to trigger AWS Batch job for AWS Transform CLI
 import json
 import boto3
 import os
-import re
 from datetime import datetime
 
+from validation import (
+    sanitize_job_name,
+    validate_command,
+    validate_environment,
+    validate_job_name,
+    validate_output,
+    validate_source,
+)
+
 batch = boto3.client('batch')
-
-def validate_command(command):
-    """
-    Validate command to prevent injection attacks
-    
-    Security checks:
-    1. Must start with 'atx'
-    2. Only allow safe characters
-    3. Block shell operators and dangerous patterns
-    """
-    command = command.strip()
-    
-    # Must start with 'atx'
-    if not command.startswith('atx'):
-        raise ValueError("Command must start with 'atx'")
-    
-    # Block dangerous shell operators and patterns
-    dangerous_patterns = [
-        '&&', '||', ';', '|', '`', '$(', '${', 
-        '\n', '\r', '>', '<', '>>', '<<'
-    ]
-    for pattern in dangerous_patterns:
-        if pattern in command:
-            raise ValueError(f"Command contains dangerous pattern: {pattern}")
-    
-    # Allow only safe characters: alphanumeric, spaces, and common CLI characters
-    # This allows: atx custom def exec -n AWS/python-version-upgrade -p /path --flag="value"
-    if not re.match(r'^[a-zA-Z0-9\s\-_./=:,"\'@\[\]]+$', command):
-        raise ValueError("Command contains invalid characters")
-    
-    return True
-
 
 def lambda_handler(event, context):
     """
@@ -48,13 +24,13 @@ def lambda_handler(event, context):
     Request body:
     {
         "source": "https://github.com/myorg/myapp.git" or "s3://bucket/path/" (optional),
-        "output": "transformations/" (optional),
+        "output": "transformations/team-a/" (optional; must be under transformations/),
         "command": "atx custom def list" (required),
         "jobName": "java-sdk-upgrade-prod" (optional),
-        "environment": {
+        "environment": {   (optional; allowlisted names or CUSTOM_/APP_ prefix, see validation.py)
             "JAVA_VERSION": "17",
             "PYTHON_VERSION": "11"
-        } (optional),
+        },
         "tags": {
             "project": "migration",
             "team": "platform"
@@ -80,30 +56,32 @@ def lambda_handler(event, context):
     
     try:
         # Parse request body
-        body = json.loads(event.get('body', '{}'))
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return error_response(400, 'Request body must be a JSON object')
         
         # Validate required fields
         if not body.get('command'):
             return error_response(400, 'Missing required field: command')
         
-        # Validate command for security
+        # Validate every caller-supplied field that reaches the container
         try:
             validate_command(body['command'])
+            # Empty/null optional fields mean "use the default", as before
+            if body.get('source'):
+                validate_source(body['source'], os.environ.get('SOURCE_BUCKET'))
+            if body.get('jobName'):
+                validate_job_name(body['jobName'])
+            if body.get('output'):
+                validate_output(body['output'])
+            if body.get('environment'):
+                validate_environment(body['environment'])
+            tags = body.get('tags') or {}
+            if not isinstance(tags, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in tags.items()):
+                raise ValueError('tags must be an object of string: string pairs')
         except ValueError as e:
-            return error_response(400, f'Invalid command: {str(e)}')
-        
-        # Validate source format if provided
-        source = body.get('source')
-        if source:
-            if not (source.startswith('s3://') or 
-                    source.startswith('https://github.com/') or
-                    source.startswith('https://gitlab.com/') or
-                    source.startswith('https://bitbucket.org/') or
-                    source.endswith('.git')):
-                return error_response(
-                    400, 
-                    'Invalid source format. Supported: Git URLs (https://github.com/user/repo.git) or S3 paths (s3://bucket/path/)'
-                )
+            return error_response(400, f'Invalid request: {str(e)}')
         
         # Get configuration from environment
         job_queue = os.environ.get('JOB_QUEUE', 'atx-job-queue')
@@ -144,7 +122,7 @@ def lambda_handler(event, context):
                     transform_full = parts[1].split()[0]
                     transform_name = transform_full.split('/')[-1]
             
-            job_name = f"{repo_name}-{transform_name}".replace(' ', '-').replace('_', '-')[:128]
+            job_name = sanitize_job_name(f"{repo_name}-{transform_name}".replace('_', '-'))
         
         # Build container command
         container_command = ['--command', body['command']]
@@ -154,6 +132,7 @@ def lambda_handler(event, context):
         
         # Use jobName in output path for consistency with bulk API
         # Format: transformations/{jobName}/{conversationId}/
+        # Caller-supplied output was validated above to stay under transformations/
         output = body.get('output')
         if not output:
             # Auto-generate output path with job name
@@ -179,7 +158,7 @@ def lambda_handler(event, context):
                 'command': container_command,
                 'environment': environment
             },
-            tags=body.get('tags', {})
+            tags=tags
         )
         
         # Return success response
@@ -202,7 +181,7 @@ def lambda_handler(event, context):
         return error_response(400, 'Invalid JSON in request body')
     except Exception as e:
         print(f"Error: {str(e)}")
-        return error_response(500, f'Internal server error: {str(e)}')
+        return error_response(500, 'Internal server error')
 
 
 def error_response(status_code, message):

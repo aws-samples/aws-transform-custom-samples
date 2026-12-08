@@ -136,12 +136,21 @@ python3 utilities/invoke-api.py \
   }'
 ```
 
-**Available environment variables:**
+**Allowed environment variables:**
 - `ATX_SHELL_TIMEOUT` - Timeout in seconds for transformation (default: 43200 = 12 hours)
-- `S3_BUCKET` - Output bucket name (auto-set by deployment)
-- `SOURCE_BUCKET` - Source bucket name (auto-set by deployment)
-- `AWS_DEFAULT_REGION` - AWS region (auto-set by deployment)
-- Custom variables for your transformation needs
+- `GIT_USER_EMAIL`, `GIT_USER_NAME` - Git identity for commits made in the container
+- `JAVA_VERSION`, `PYTHON_VERSION`, `NODE_VERSION`
+- Any name starting with `CUSTOM_` or `APP_` for your transformation needs (e.g. `CUSTOM_VAR`)
+
+Any other name is rejected with HTTP 400. This includes deployment settings (`S3_BUCKET`,
+`SOURCE_BUCKET`, `AWS_*`) and variables that change how git, the shell or language runtimes
+behave (`PATH`, `GIT_CONFIG_*`, `HTTPS_PROXY`, `NODE_OPTIONS`, ...). See
+[../docs/SECURITY.md](../docs/SECURITY.md#request-validation).
+
+**Sources:** `s3://` sources must be in this deployment's source bucket (use `POST /upload`).
+
+**Output path:** `output` is optional and defaults to `transformations/<jobName>/`. If you
+set it, it must stay under `transformations/` (for example `transformations/team-a/`).
 
 ### Resource Overrides
 

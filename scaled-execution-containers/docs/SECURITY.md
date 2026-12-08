@@ -69,33 +69,86 @@ Security considerations and best practices for the AWS Transform CLI container.
 ### IAM Authentication
 
 ✅ **Implemented:**
-- AWS IAM authentication (AWS Signature V4)
+- AWS IAM authentication (AWS Signature V4) on every method; no unauthenticated methods (no CORS preflight)
 - No API keys or shared secrets
-- IAM user/role permissions with `execute-api:Invoke`
-- Full CloudTrail audit trail
+- Resource policy limits callers to the deploying account: requests signed by principals in any other account are denied, even if their own IAM policy allows `execute-api:Invoke`
+- Within the account, a caller needs an identity policy granting `execute-api:Invoke` on this API
+- Full CloudTrail audit trail; API access logs in CloudWatch (request/response bodies are not logged)
+
+**Access model:** this API is designed for principals in the account it is deployed into.
+Anyone in that account whose IAM policy allows `execute-api:Invoke` on this API can submit
+jobs, so grant it only to the roles that should run transformations.
 
 ⚠️ **Recommendations:**
-- Grant users `execute-api:Invoke` permission on the API
-- Use temporary credentials (AWS SSO or STS)
+- Grant `execute-api:Invoke` scoped to this API's ID (example below), never `*`
+- Grant it to IAM roles (AWS IAM Identity Center or STS), not long-lived IAM users
 - Monitor API access via CloudTrail
 - Set up CloudWatch Alarms for unusual activity
 
-**Grant API access:**
+**Grant API access (scoped to this API):**
 ```bash
-aws iam put-user-policy \
-  --user-name YOUR_USERNAME \
+# Look up the API ID (CDK deployments also print it as the AtxApiStack ApiId output)
+API_ID=$(aws apigateway get-rest-apis \
+  --query "items[?name=='atx-transform-api'].id" --output text)
+REGION=$(aws configure get region)
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+
+aws iam put-role-policy \
+  --role-name YOUR_ROLE_NAME \
   --policy-name InvokeATXApi \
-  --policy-document '{
-    "Version": "2012-10-17",
-    "Statement": [{
-      "Effect": "Allow",
-      "Action": "execute-api:Invoke",
-      "Resource": "arn:aws:execute-api:*:*:*/prod/*"
+  --policy-document "{
+    \"Version\": \"2012-10-17\",
+    \"Statement\": [{
+      \"Effect\": \"Allow\",
+      \"Action\": \"execute-api:Invoke\",
+      \"Resource\": \"arn:aws:execute-api:${REGION}:${ACCOUNT_ID}:${API_ID}/prod/*\"
     }]
-  }'
+  }"
 ```
 
-**See:** [../api/README.md](../api/README.md) for IAM authentication setup.
+To grant less than full access, list specific methods instead of `/prod/*`, for example
+`.../${API_ID}/prod/GET/jobs/*` for read-only status checks.
+
+### Request Validation
+
+The container runs the submitted `command` through `eval`, so the Lambda functions validate
+the job fields that reach the container before anything is submitted to AWS Batch
+(`api/lambda/validation.py`). All checks are allowlists:
+
+- `command` must be an `atx` invocation without shell operators (`;`, `|`, `&&`, `` ` ``, `$(`, `>`, ...) and with balanced quotes. Applies to `POST /jobs` and every job in `POST /jobs/batch`.
+- `source` must be an `https://` Git URL or an `s3://` path in this deployment's source bucket, using URL characters only (no `;`, `&`, quotes, spaces, ...).
+- `jobName` must be 1-128 letters, digits, hyphens or underscores.
+- `output` must stay under `transformations/` (no `..`, leading `/`, or other prefixes). All callers share this prefix; it does not isolate one caller's results from another's.
+- `environment` names must be on an allowlist: `ATX_SHELL_TIMEOUT`, `GIT_USER_EMAIL`, `GIT_USER_NAME`, `JAVA_VERSION`, `PYTHON_VERSION`, `NODE_VERSION`, or any `CUSTOM_*` / `APP_*` name. Everything else (`AWS_*`, `S3_BUCKET`, `PATH`, `GIT_CONFIG_*`, `*_PROXY`, `NODE_OPTIONS`, ...) is rejected.
+
+The container also normalizes the project directory name (derived from the repository URL or
+the top-level folder of an uploaded ZIP) to `[A-Za-z0-9._-]`, refuses to run otherwise, and
+shell-quotes the path before appending it to the command. `POST /upload` sanitizes the
+filename the same way, so the returned `s3Path` is always a valid `source`.
+
+Unit tests for these rules are in `api/tests/` (`python -m pytest api/tests`).
+
+### Privileged Endpoints
+
+- **`POST /mcp-config`** stores the MCP server configuration (`mcp-config/mcp.json`) that
+  **every subsequent job** downloads and launches, including each server's `command` and
+  `args`. Its contents are not restricted by the validation above. Treat it as an admin
+  operation: grant `execute-api:Invoke` on `.../${API_ID}/prod/POST/mcp-config` only to
+  the roles that administer the deployment, and give job submitters method-level grants
+  that exclude it, for example:
+  ```json
+  "Resource": [
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/jobs",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/jobs/batch",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/GET/jobs/*",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/upload"
+  ]
+  ```
+- **`DELETE /jobs/{jobId}`** and **`GET /jobs/{jobId}`** act on any job in the queue; jobs
+  are not scoped to the caller who submitted them. Grant `DELETE` only to roles that should
+  be able to stop other users' jobs.
+- **`https://` sources** may point at any Git host the job's network can reach. If the
+  compute environment's VPC can reach internal Git servers, restrict egress accordingly.
 
 ## Secrets Management
 

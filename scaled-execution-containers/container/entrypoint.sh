@@ -322,6 +322,12 @@ if [[ -n "$SOURCE" ]]; then
     
     # Get the repo/project directory name
     REPO_NAME=$(cat /tmp/repo_name.txt)
+    # download-source.sh normalizes this; refuse anything else because the
+    # path is appended to the eval'd command below.
+    if [[ ! "$REPO_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        log "Error: unsafe project directory name, refusing to run"
+        exit 1
+    fi
     PROJECT_PATH="/source/$REPO_NAME"
     
     # Initialize git repo if not present
@@ -341,8 +347,11 @@ if [[ -n "$SOURCE" ]]; then
         log "Detected -p flag in command, replacing with container path"
         # Remove existing -p and its value
         COMMAND=$(echo "$COMMAND" | sed 's/-p [^ ]*//g' | sed 's/--project-path [^ ]*//g')
-        # Add correct -p flag with container path
-        COMMAND="$COMMAND -p $PROJECT_PATH"
+        # Add correct -p flag with container path. PROJECT_PATH comes from the
+        # caller's source URL or ZIP contents and COMMAND is eval'd below, so
+        # shell-quote it (a repo named "x;id" must not run "id").
+        printf -v PROJECT_PATH_QUOTED '%q' "$PROJECT_PATH"
+        COMMAND="$COMMAND -p $PROJECT_PATH_QUOTED"
         log "Replaced with: -p $PROJECT_PATH"
     else
         log "No -p flag in command, ATX will use current directory"

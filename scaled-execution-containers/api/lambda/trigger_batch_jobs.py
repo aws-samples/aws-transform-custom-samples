@@ -3,7 +3,15 @@ import boto3
 import os
 from datetime import datetime
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from validation import (
+    sanitize_job_name,
+    validate_command,
+    validate_job_name,
+    validate_source,
+)
 
 s3 = boto3.client('s3')
 batch = boto3.client('batch')
@@ -36,7 +44,9 @@ def lambda_handler(event, context):
 def handle_sync_request(event, context):
     """Handle initial request - upload to S3 and invoke async"""
     try:
-        body = json.loads(event.get('body', '{}'))
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return error_response(400, 'Request body must be a JSON object')
         
         if 'jobs' not in body or not body['jobs']:
             return error_response(400, 'Missing or empty jobs array')
@@ -44,10 +54,21 @@ def handle_sync_request(event, context):
         batch_name = body.get('batchName', 'batch')
         jobs = body['jobs']
         
-        # Auto-generate job names if not provided
+        if not isinstance(jobs, list):
+            return error_response(400, 'jobs must be an array')
+        
+        # Validate every job, then auto-generate job names if not provided.
+        # The container eval's the command, so this must match POST /jobs.
         for i, job in enumerate(jobs):
-            if 'source' not in job or 'command' not in job:
+            if not isinstance(job, dict) or 'source' not in job or 'command' not in job:
                 return error_response(400, f'Job {i} missing required fields: source, command')
+            try:
+                validate_command(job['command'])
+                validate_source(job['source'], os.environ.get('SOURCE_BUCKET'))
+                if job.get('jobName'):
+                    validate_job_name(job['jobName'])
+            except ValueError as e:
+                return error_response(400, f'Job {i} invalid: {str(e)}')
             
             # Auto-generate jobName if not provided
             if 'jobName' not in job or not job['jobName']:
@@ -73,11 +94,12 @@ def handle_sync_request(event, context):
                 job_name = f"{repo_name}_{transform_name}"
                 
                 # Sanitize and truncate to 128 chars
-                job_name = job_name.replace(' ', '-').replace('_', '-')[:128]
+                job_name = sanitize_job_name(job_name.replace('_', '-'))
                 job['jobName'] = job_name
         
         # Generate batch ID
-        batch_id = f"batch-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
+        # uuid suffix: two requests in the same second must not share S3 keys
+        batch_id = f"batch-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
         
         # Upload input to source bucket
         source_bucket = os.environ['SOURCE_BUCKET']
@@ -118,7 +140,7 @@ def handle_sync_request(event, context):
         
     except Exception as e:
         print(f"Error in sync handler: {str(e)}")
-        return error_response(500, str(e))
+        return error_response(500, 'Internal server error')
 
 def handle_async_processing(event, context):
     """Process jobs asynchronously"""
@@ -136,6 +158,10 @@ def handle_async_processing(event, context):
         
         def submit_single_job(job):
             try:
+                # Defense in depth: re-check fields that reach the container
+                validate_command(job['command'])
+                validate_source(job['source'], os.environ.get('SOURCE_BUCKET'))
+                validate_job_name(job['jobName'])
                 response = batch.submit_job(
                     jobName=job['jobName'],
                     jobQueue=job_queue,

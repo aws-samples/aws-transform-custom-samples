@@ -497,6 +497,38 @@ done
 log_success "IAM authorization enabled on all methods"
 echo ""
 
+# Resource policy: defense in depth on top of IAM auth. The Allow to the
+# account root delegates to IAM (callers still need an identity policy with
+# execute-api:Invoke); the Deny blocks any principal outside this account.
+log_info "Attaching resource policy (same-account callers only)..."
+POLICY_PATCH_FILE=$(mktemp)
+python3 - "$AWS_ACCOUNT_ID" > "$POLICY_PATCH_FILE" << 'PYEOF'
+import json, sys
+account = sys.argv[1]
+policy = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {"Effect": "Allow",
+         "Principal": {"AWS": f"arn:aws:iam::{account}:root"},
+         "Action": "execute-api:Invoke",
+         "Resource": "execute-api:/*"},
+        {"Effect": "Deny",
+         "Principal": {"AWS": "*"},
+         "Action": "execute-api:Invoke",
+         "Resource": "execute-api:/*",
+         "Condition": {"StringNotEquals": {"aws:PrincipalAccount": account}}},
+    ],
+}
+print(json.dumps([{"op": "replace", "path": "/policy", "value": json.dumps(policy)}]))
+PYEOF
+aws apigateway update-rest-api \
+    --rest-api-id "$API_ID" \
+    --patch-operations "file://$POLICY_PATCH_FILE" \
+    --region "$AWS_REGION" >/dev/null
+rm -f "$POLICY_PATCH_FILE"
+log_success "Resource policy attached"
+echo ""
+
 # ============================================
 # STEP 7: Deploy API
 # ============================================
