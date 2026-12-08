@@ -5,6 +5,13 @@ from datetime import datetime
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from validation import (
+    sanitize_job_name,
+    validate_command,
+    validate_job_name,
+    validate_source,
+)
+
 s3 = boto3.client('s3')
 batch = boto3.client('batch')
 lambda_client = boto3.client('lambda')
@@ -44,10 +51,21 @@ def handle_sync_request(event, context):
         batch_name = body.get('batchName', 'batch')
         jobs = body['jobs']
         
-        # Auto-generate job names if not provided
+        if not isinstance(jobs, list):
+            return error_response(400, 'jobs must be an array')
+        
+        # Validate every job, then auto-generate job names if not provided.
+        # The container eval's the command, so this must match POST /jobs.
         for i, job in enumerate(jobs):
-            if 'source' not in job or 'command' not in job:
+            if not isinstance(job, dict) or 'source' not in job or 'command' not in job:
                 return error_response(400, f'Job {i} missing required fields: source, command')
+            try:
+                validate_command(job['command'])
+                validate_source(job['source'])
+                if job.get('jobName'):
+                    validate_job_name(job['jobName'])
+            except ValueError as e:
+                return error_response(400, f'Job {i} invalid: {str(e)}')
             
             # Auto-generate jobName if not provided
             if 'jobName' not in job or not job['jobName']:
@@ -73,7 +91,7 @@ def handle_sync_request(event, context):
                 job_name = f"{repo_name}_{transform_name}"
                 
                 # Sanitize and truncate to 128 chars
-                job_name = job_name.replace(' ', '-').replace('_', '-')[:128]
+                job_name = sanitize_job_name(job_name.replace('_', '-'))
                 job['jobName'] = job_name
         
         # Generate batch ID
@@ -136,6 +154,10 @@ def handle_async_processing(event, context):
         
         def submit_single_job(job):
             try:
+                # Defense in depth: re-check fields that reach the container
+                validate_command(job['command'])
+                validate_source(job['source'])
+                validate_job_name(job['jobName'])
                 response = batch.submit_job(
                     jobName=job['jobName'],
                     jobQueue=job_queue,

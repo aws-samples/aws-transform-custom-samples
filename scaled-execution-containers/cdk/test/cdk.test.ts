@@ -23,13 +23,10 @@ function synthApi(): Template {
 describe('AtxApiStack security posture', () => {
   const template = synthApi();
 
-  test('every non-OPTIONS method requires IAM (SigV4) auth', () => {
-    const methods = template.findResources('AWS::ApiGateway::Method');
-    const nonPreflight = Object.entries(methods).filter(
-      ([, m]: [string, any]) => m.Properties.HttpMethod !== 'OPTIONS',
-    );
-    expect(nonPreflight.length).toBeGreaterThanOrEqual(10);
-    for (const [id, m] of nonPreflight as [string, any][]) {
+  test('every method requires IAM (SigV4) auth, including no unauthenticated OPTIONS', () => {
+    const methods = Object.entries(template.findResources('AWS::ApiGateway::Method'));
+    expect(methods.length).toBeGreaterThanOrEqual(10);
+    for (const [id, m] of methods as [string, any][]) {
       expect({ id, auth: m.Properties.AuthorizationType }).toEqual({ id, auth: 'AWS_IAM' });
     }
   });

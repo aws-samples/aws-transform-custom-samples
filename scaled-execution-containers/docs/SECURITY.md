@@ -69,33 +69,58 @@ Security considerations and best practices for the AWS Transform CLI container.
 ### IAM Authentication
 
 ✅ **Implemented:**
-- AWS IAM authentication (AWS Signature V4)
+- AWS IAM authentication (AWS Signature V4) on every method; no unauthenticated methods (no CORS preflight)
 - No API keys or shared secrets
-- IAM user/role permissions with `execute-api:Invoke`
-- Full CloudTrail audit trail
+- Resource policy limits callers to the deploying account: requests signed by principals in any other account are denied, even if their own IAM policy allows `execute-api:Invoke`
+- Within the account, a caller needs an identity policy granting `execute-api:Invoke` on this API
+- Full CloudTrail audit trail; API access logs in CloudWatch (request/response bodies are not logged)
+
+**Access model:** this API is designed for principals in the account it is deployed into.
+Anyone in that account whose IAM policy allows `execute-api:Invoke` on this API can submit
+jobs, so grant it only to the roles that should run transformations.
 
 ⚠️ **Recommendations:**
-- Grant users `execute-api:Invoke` permission on the API
-- Use temporary credentials (AWS SSO or STS)
+- Grant `execute-api:Invoke` scoped to this API's ID (example below), never `*`
+- Grant it to IAM roles (AWS IAM Identity Center or STS), not long-lived IAM users
 - Monitor API access via CloudTrail
 - Set up CloudWatch Alarms for unusual activity
 
-**Grant API access:**
+**Grant API access (scoped to this API):**
 ```bash
-aws iam put-user-policy \
-  --user-name YOUR_USERNAME \
+# Look up the API ID (CDK deployments also print it as the AtxApiStack ApiId output)
+API_ID=$(aws apigateway get-rest-apis \
+  --query "items[?name=='atx-transform-api'].id" --output text)
+REGION=$(aws configure get region)
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+
+aws iam put-role-policy \
+  --role-name YOUR_ROLE_NAME \
   --policy-name InvokeATXApi \
-  --policy-document '{
-    "Version": "2012-10-17",
-    "Statement": [{
-      "Effect": "Allow",
-      "Action": "execute-api:Invoke",
-      "Resource": "arn:aws:execute-api:*:*:*/prod/*"
+  --policy-document "{
+    \"Version\": \"2012-10-17\",
+    \"Statement\": [{
+      \"Effect\": \"Allow\",
+      \"Action\": \"execute-api:Invoke\",
+      \"Resource\": \"arn:aws:execute-api:${REGION}:${ACCOUNT_ID}:${API_ID}/prod/*\"
     }]
-  }'
+  }"
 ```
 
-**See:** [../api/README.md](../api/README.md) for IAM authentication setup.
+To grant less than full access, list specific methods instead of `/prod/*`, for example
+`.../${API_ID}/prod/GET/jobs/*` for read-only status checks.
+
+### Request Validation
+
+The container runs the submitted `command` through `eval`, so the Lambda functions validate
+every caller-supplied field before anything reaches AWS Batch (`api/lambda/validation.py`):
+
+- `command` must be an `atx` invocation without shell operators (`;`, `|`, `&&`, `` ` ``, `$(`, `>`, ...). Applies to `POST /jobs` and every job in `POST /jobs/batch`.
+- `source` must be an `https://` Git URL or an `s3://` path.
+- `jobName` must be 1-128 letters, digits, hyphens or underscores.
+- `output` must stay under `transformations/` (no `..`, leading `/`, or other prefixes).
+- `environment` names must be upper-case shell names; platform and loader variables (`AWS_*`, `ECS_*`, `LD_*`, `S3_BUCKET`, `SOURCE_BUCKET`, `MCP_CONFIG_*`, `PATH`, `HOME`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, ...) are reserved.
+
+Unit tests for these rules are in `api/tests/` (`python -m pytest api/tests`).
 
 ## Secrets Management
 

@@ -138,10 +138,15 @@ python3 utilities/invoke-api.py \
 
 **Available environment variables:**
 - `ATX_SHELL_TIMEOUT` - Timeout in seconds for transformation (default: 43200 = 12 hours)
-- `S3_BUCKET` - Output bucket name (auto-set by deployment)
-- `SOURCE_BUCKET` - Source bucket name (auto-set by deployment)
-- `AWS_DEFAULT_REGION` - AWS region (auto-set by deployment)
-- Custom variables for your transformation needs
+- Custom variables for your transformation needs (upper-case names, e.g. `JAVA_VERSION`)
+
+**Reserved (set by the deployment, rejected with HTTP 400 if supplied):** `S3_BUCKET`,
+`SOURCE_BUCKET`, `MCP_CONFIG_KEY`, `MCP_CONFIG_PATH`, any `AWS_*`, `ECS_*` or `LD_*` name,
+and shell/runtime loader variables such as `PATH`, `HOME`, `BASH_ENV`, `NODE_OPTIONS`,
+`PYTHONPATH` and `JAVA_TOOL_OPTIONS`. See [../docs/SECURITY.md](../docs/SECURITY.md#request-validation).
+
+**Output path:** `output` is optional and defaults to `transformations/<jobName>/`. If you
+set it, it must stay under `transformations/` (for example `transformations/team-a/`).
 
 ### Resource Overrides
 

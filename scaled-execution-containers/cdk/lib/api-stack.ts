@@ -223,22 +223,47 @@ export class ApiStack extends cdk.Stack {
     });
 
     // API Gateway
+    // Resource policy: defense in depth on top of IAM (SigV4) auth.
+    // - Allow to the account root delegates to IAM: a caller still needs an
+    //   identity policy granting execute-api:Invoke on this API.
+    // - Explicit Deny for any principal outside the deploying account, so a
+    //   future cross-account Allow cannot widen access by accident.
+    const apiPolicy = new iam.PolicyDocument({
+      statements: [
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          principals: [new iam.AccountRootPrincipal()],
+          actions: ['execute-api:Invoke'],
+          resources: ['execute-api:/*'],
+        }),
+        new iam.PolicyStatement({
+          effect: iam.Effect.DENY,
+          principals: [new iam.AnyPrincipal()],
+          actions: ['execute-api:Invoke'],
+          resources: ['execute-api:/*'],
+          conditions: {
+            StringNotEquals: { 'aws:PrincipalAccount': this.account },
+          },
+        }),
+      ],
+    });
+
     this.api = new apigateway.RestApi(this, 'Api', {
       restApiName: 'atx-transform-api',
       description: 'AWS Transform CLI Batch API',
+      policy: apiPolicy,
       deployOptions: {
         stageName: 'prod',
         accessLogDestination: new apigateway.LogGroupLogDestination(apiLogGroup),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields(),
         loggingLevel: apigateway.MethodLoggingLevel.INFO,
-        dataTraceEnabled: true,
+        // Full request/response bodies can contain MCP config and env values
+        dataTraceEnabled: false,
         throttlingRateLimit: 100,
         throttlingBurstLimit: 200,
       },
-      defaultCorsPreflightOptions: {
-        allowOrigins: apigateway.Cors.ALL_ORIGINS,
-        allowMethods: apigateway.Cors.ALL_METHODS,
-      },
+      // No CORS preflight: clients are SigV4 CLIs/SDKs, and unauthenticated
+      // OPTIONS methods would be denied by the resource policy anyway.
     });
 
     // Request validator for API Gateway
