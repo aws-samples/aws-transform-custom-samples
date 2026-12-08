@@ -48,6 +48,50 @@ def test_output_under_transformations_is_allowed(single, output):
     assert cmd[cmd.index('--output') + 1] == output
 
 
+@pytest.mark.parametrize('extra', [
+    {'jobName': None}, {'jobName': ''}, {'output': None}, {'output': ''},
+    {'environment': None}, {'environment': {}}, {'source': None}, {'source': ''},
+])
+def test_empty_optional_fields_fall_back_to_defaults(single, extra):
+    """null/empty optional fields behave as omitted (backward compatible)."""
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD, **extra}), None)
+    assert resp['statusCode'] == 200, f'{extra} was rejected'
+    cmd = submitted_command(batch)
+    assert cmd[cmd.index('--output') + 1].startswith('transformations/')
+
+
+@pytest.mark.parametrize('source', [
+    'https://github.com/aws-samples/spring-petclinic.git',
+    'https://git.example.com/team/repo.git',
+    's3://atx-source-bucket/uploads/1234/app.zip',
+    's3://atx-source-bucket/uploads/1234/project/',
+])
+def test_valid_sources_are_accepted(single, source):
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD, 'source': source}), None)
+    assert resp['statusCode'] == 200, f'source={source!r} was rejected'
+
+
+@pytest.mark.parametrize('source', [
+    'https://evil.example/r;make;.git',     # clone dir name reaches eval
+    'https://evil.example/r&id&.git',
+    'https://evil.example/$(id).git',
+    "https://evil.example/r'x.git",
+    'https://evil.example/r x.git',
+    's3://atx-output-bucket/transformations/other-job/',   # not the source bucket
+    's3://some-other-bucket/app.zip',
+    's3://atx-source-bucket/uploads/../mcp-config/',
+    'file:///etc/passwd',
+    'http://github.com/a/b.git',
+])
+def test_unsafe_sources_are_rejected(single, source):
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD, 'source': source}), None)
+    assert resp['statusCode'] == 400, f'source={source!r} was accepted'
+    batch.submit_job.assert_not_called()
+
+
 def test_custom_environment_is_passed_through(single):
     mod, batch = single
     resp = mod.lambda_handler(api_event({
@@ -64,9 +108,8 @@ def test_custom_environment_is_passed_through(single):
 # --- rejected requests ------------------------------------------------------
 
 @pytest.mark.parametrize('output', [
-    'batch-jobs/',                       # overwrites bulk-submission results
+    'batch-jobs/',                       # outside the transformations/ prefix
     'mcp-config/',                       # outside the transformations/ prefix
-    '',                                  # bucket root (empty string is explicit)
     '/',                                 # bucket root
     '/transformations/x/',               # leading slash
     'transformations/../batch-jobs/',    # traversal
@@ -88,11 +131,7 @@ def test_output_outside_job_prefix_is_rejected(single, output):
     'S3_BUCKET',            # redirect uploads
     'SOURCE_BUCKET',        # redirect MCP config / source reads
     'MCP_CONFIG_KEY',
-    'MCP_CONFIG_PATH',
     'AWS_ACCESS_KEY_ID',    # swap credentials
-    'AWS_SECRET_ACCESS_KEY',
-    'AWS_SESSION_TOKEN',
-    'AWS_DEFAULT_REGION',
     'AWS_CONTAINER_CREDENTIALS_FULL_URI',
     'HOME',
     'PATH',
@@ -100,16 +139,42 @@ def test_output_outside_job_prefix_is_rejected(single, output):
     'LD_PRELOAD',
     'NODE_OPTIONS',
     'PYTHONPATH',
+    'JAVA_TOOL_OPTIONS',
+    'GIT_CONFIG_COUNT',     # git config injection (core.fsmonitor etc.)
+    'GIT_CONFIG_KEY_0',
+    'GIT_ASKPASS',
+    'GIT_SSH_COMMAND',
+    'HTTPS_PROXY',          # traffic interception
+    'HTTP_PROXY',
+    'NO_PROXY',
+    'PERL5OPT',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'NPM_CONFIG_REGISTRY',
+    'PIP_INDEX_URL',
+    'MAVEN_OPTS',
+    'ATX_SOMETHING_ELSE',   # only ATX_SHELL_TIMEOUT is allowlisted
     'lower_case',           # not a conventional env var name
     '1STARTS_WITH_DIGIT',
     'HAS-DASH',
 ])
-def test_reserved_or_malformed_environment_is_rejected(single, name):
+def test_non_allowlisted_environment_is_rejected(single, name):
     mod, batch = single
     resp = mod.lambda_handler(api_event({'command': VALID_CMD,
                                          'environment': {name: 'x'}}), None)
     assert resp['statusCode'] == 400, f'environment {name!r} was accepted'
     batch.submit_job.assert_not_called()
+
+
+@pytest.mark.parametrize('name', [
+    'ATX_SHELL_TIMEOUT', 'GIT_USER_EMAIL', 'GIT_USER_NAME', 'JAVA_VERSION',
+    'PYTHON_VERSION', 'CUSTOM_VAR', 'APP_FEATURE_FLAG',
+])
+def test_allowlisted_environment_is_accepted(single, name):
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD,
+                                         'environment': {name: 'v'}}), None)
+    assert resp['statusCode'] == 200, f'environment {name!r} was rejected'
 
 
 def test_environment_must_be_object(single):
@@ -145,3 +210,13 @@ def test_error_response_shape(single):
     mod, _ = single
     resp = mod.lambda_handler(api_event({'command': VALID_CMD, 'output': 'batch-jobs/'}), None)
     assert 'error' in json.loads(resp['body'])
+
+
+def test_s3_source_rejected_when_source_bucket_unset(single, monkeypatch):
+    """Fail closed: without SOURCE_BUCKET no s3:// source is trusted."""
+    mod, batch = single
+    monkeypatch.delenv('SOURCE_BUCKET')
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD,
+                                         'source': 's3://any-bucket/app.zip'}), None)
+    assert resp['statusCode'] == 400
+    batch.submit_job.assert_not_called()

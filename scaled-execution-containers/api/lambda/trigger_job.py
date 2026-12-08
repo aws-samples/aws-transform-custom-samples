@@ -27,7 +27,7 @@ def lambda_handler(event, context):
         "output": "transformations/team-a/" (optional; must be under transformations/),
         "command": "atx custom def list" (required),
         "jobName": "java-sdk-upgrade-prod" (optional),
-        "environment": {   (optional; AWS_*, S3_BUCKET, SOURCE_BUCKET, PATH, etc. are reserved)
+        "environment": {   (optional; allowlisted names or CUSTOM_/APP_ prefix, see validation.py)
             "JAVA_VERSION": "17",
             "PYTHON_VERSION": "11"
         },
@@ -65,13 +65,14 @@ def lambda_handler(event, context):
         # Validate every caller-supplied field that reaches the container
         try:
             validate_command(body['command'])
+            # Empty/null optional fields mean "use the default", as before
             if body.get('source'):
-                validate_source(body['source'])
-            if 'jobName' in body:
+                validate_source(body['source'], os.environ.get('SOURCE_BUCKET'))
+            if body.get('jobName'):
                 validate_job_name(body['jobName'])
-            if 'output' in body:
+            if body.get('output'):
                 validate_output(body['output'])
-            if 'environment' in body:
+            if body.get('environment'):
                 validate_environment(body['environment'])
         except ValueError as e:
             return error_response(400, f'Invalid request: {str(e)}')
@@ -127,7 +128,7 @@ def lambda_handler(event, context):
         # Format: transformations/{jobName}/{conversationId}/
         # Caller-supplied output was validated above to stay under transformations/
         output = body.get('output')
-        if output is None:
+        if not output:
             # Auto-generate output path with job name
             output = f"transformations/{job_name}/"
         container_command = ['--output', output] + container_command

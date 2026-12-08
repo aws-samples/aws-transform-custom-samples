@@ -61,7 +61,7 @@ def handle_sync_request(event, context):
                 return error_response(400, f'Job {i} missing required fields: source, command')
             try:
                 validate_command(job['command'])
-                validate_source(job['source'])
+                validate_source(job['source'], os.environ.get('SOURCE_BUCKET'))
                 if job.get('jobName'):
                     validate_job_name(job['jobName'])
             except ValueError as e:
@@ -156,7 +156,7 @@ def handle_async_processing(event, context):
             try:
                 # Defense in depth: re-check fields that reach the container
                 validate_command(job['command'])
-                validate_source(job['source'])
+                validate_source(job['source'], os.environ.get('SOURCE_BUCKET'))
                 validate_job_name(job['jobName'])
                 response = batch.submit_job(
                     jobName=job['jobName'],

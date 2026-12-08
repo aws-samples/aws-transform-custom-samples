@@ -66,6 +66,8 @@ def test_command_injection_is_rejected(bulk, command):
     'file:///etc/passwd',
     'http://example.com/repo',
     'ftp://example.com/repo.git',
+    'https://evil.example/r;make;.git',
+    's3://atx-output-bucket/transformations/other-job/',
 ])
 def test_invalid_source_is_rejected(bulk, source):
     mod, s3, _, lam, ctx = bulk

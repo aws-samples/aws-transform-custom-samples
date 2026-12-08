@@ -501,7 +501,8 @@ echo ""
 # account root delegates to IAM (callers still need an identity policy with
 # execute-api:Invoke); the Deny blocks any principal outside this account.
 log_info "Attaching resource policy (same-account callers only)..."
-python3 - "$AWS_ACCOUNT_ID" > /tmp/api-resource-policy-patch.json << 'PYEOF'
+POLICY_PATCH_FILE=$(mktemp)
+python3 - "$AWS_ACCOUNT_ID" > "$POLICY_PATCH_FILE" << 'PYEOF'
 import json, sys
 account = sys.argv[1]
 policy = {
@@ -522,9 +523,9 @@ print(json.dumps([{"op": "replace", "path": "/policy", "value": json.dumps(polic
 PYEOF
 aws apigateway update-rest-api \
     --rest-api-id "$API_ID" \
-    --patch-operations file:///tmp/api-resource-policy-patch.json \
+    --patch-operations "file://$POLICY_PATCH_FILE" \
     --region "$AWS_REGION" >/dev/null
-rm -f /tmp/api-resource-policy-patch.json
+rm -f "$POLICY_PATCH_FILE"
 log_success "Resource policy attached"
 echo ""
 

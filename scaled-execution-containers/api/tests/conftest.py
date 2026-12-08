@@ -33,6 +33,7 @@ def single(monkeypatch):
     batch.submit_job.return_value = {'jobId': 'job-123', 'jobName': 'test-job'}
     monkeypatch.setattr(trigger_job, 'batch', batch)
     monkeypatch.setenv('S3_BUCKET', 'atx-output-bucket')
+    monkeypatch.setenv('SOURCE_BUCKET', 'atx-source-bucket')
     return trigger_job, batch
 
 

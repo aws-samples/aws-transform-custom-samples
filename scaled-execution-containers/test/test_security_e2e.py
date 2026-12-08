@@ -244,13 +244,21 @@ def main():
          {'command': VALID_CMD, 'environment': {'S3_BUCKET': 'e2e-probe-bucket'}}),
         ('POST /jobs reserved env AWS_ACCESS_KEY_ID is rejected', '/jobs',
          {'command': VALID_CMD, 'environment': {'AWS_ACCESS_KEY_ID': 'AKIAE2EPROBE'}}),
+        ('POST /jobs source with shell metacharacters is rejected', '/jobs',
+         {'command': VALID_CMD, 'source': 'https://example.invalid/r;echo;.git'}),
+        ('POST /jobs reserved env GIT_CONFIG_COUNT is rejected', '/jobs',
+         {'command': VALID_CMD, 'environment': {'GIT_CONFIG_COUNT': '1'}}),
+        ('POST /jobs empty optional fields still accepted (back-compat)', '/jobs',
+         {'command': VALID_CMD, 'jobName': 'e2e-probe-nulls', 'output': None,
+          'environment': None}),
         ('POST /jobs invalid jobName is rejected', '/jobs',
          {'command': VALID_CMD, 'jobName': '../e2e-probe'}),
     ]
     for name, path, body in probes:
         s, b = call(endpoint, 'POST', path, body, creds=creds, region=args.region)
         track_job(s, b)
-        check(name, s == 400, f'HTTP {s}')
+        expected = 200 if 'still accepted' in name else 400
+        check(name, s == expected, f'HTTP {s}')
 
     s, b = call(endpoint, 'POST', '/jobs/batch', {
         'batchName': 'e2e-probe',

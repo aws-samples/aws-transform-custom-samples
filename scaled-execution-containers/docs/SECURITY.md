@@ -112,15 +112,41 @@ To grant less than full access, list specific methods instead of `/prod/*`, for 
 ### Request Validation
 
 The container runs the submitted `command` through `eval`, so the Lambda functions validate
-every caller-supplied field before anything reaches AWS Batch (`api/lambda/validation.py`):
+the job fields that reach the container before anything is submitted to AWS Batch
+(`api/lambda/validation.py`). All checks are allowlists:
 
 - `command` must be an `atx` invocation without shell operators (`;`, `|`, `&&`, `` ` ``, `$(`, `>`, ...). Applies to `POST /jobs` and every job in `POST /jobs/batch`.
-- `source` must be an `https://` Git URL or an `s3://` path.
+- `source` must be an `https://` Git URL or an `s3://` path in this deployment's source bucket, using URL characters only (no `;`, `&`, quotes, spaces, ...).
 - `jobName` must be 1-128 letters, digits, hyphens or underscores.
-- `output` must stay under `transformations/` (no `..`, leading `/`, or other prefixes).
-- `environment` names must be upper-case shell names; platform and loader variables (`AWS_*`, `ECS_*`, `LD_*`, `S3_BUCKET`, `SOURCE_BUCKET`, `MCP_CONFIG_*`, `PATH`, `HOME`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `JAVA_TOOL_OPTIONS`, ...) are reserved.
+- `output` must stay under `transformations/` (no `..`, leading `/`, or other prefixes). All callers share this prefix; it does not isolate one caller's results from another's.
+- `environment` names must be on an allowlist: `ATX_SHELL_TIMEOUT`, `GIT_USER_EMAIL`, `GIT_USER_NAME`, `JAVA_VERSION`, `PYTHON_VERSION`, or any `CUSTOM_*` / `APP_*` name. Everything else (`AWS_*`, `S3_BUCKET`, `PATH`, `GIT_CONFIG_*`, `*_PROXY`, `NODE_OPTIONS`, ...) is rejected.
+
+The container also shell-quotes the project path (derived from the repository URL or the
+top-level folder of an uploaded ZIP) before appending it to the command.
 
 Unit tests for these rules are in `api/tests/` (`python -m pytest api/tests`).
+
+### Privileged Endpoints
+
+- **`POST /mcp-config`** stores the MCP server configuration (`mcp-config/mcp.json`) that
+  **every subsequent job** downloads and launches, including each server's `command` and
+  `args`. Its contents are not restricted by the validation above. Treat it as an admin
+  operation: grant `execute-api:Invoke` on `.../${API_ID}/prod/POST/mcp-config` only to
+  the roles that administer the deployment, and give job submitters method-level grants
+  that exclude it, for example:
+  ```json
+  "Resource": [
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/jobs",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/jobs/batch",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/GET/jobs/*",
+    "arn:aws:execute-api:REGION:ACCOUNT:API_ID/prod/POST/upload"
+  ]
+  ```
+- **`DELETE /jobs/{jobId}`** and **`GET /jobs/{jobId}`** act on any job in the queue; jobs
+  are not scoped to the caller who submitted them. Grant `DELETE` only to roles that should
+  be able to stop other users' jobs.
+- **`https://` sources** may point at any Git host the job's network can reach. If the
+  compute environment's VPC can reach internal Git servers, restrict egress accordingly.
 
 ## Secrets Management
 
