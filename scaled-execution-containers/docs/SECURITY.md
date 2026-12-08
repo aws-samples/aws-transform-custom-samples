@@ -115,14 +115,16 @@ The container runs the submitted `command` through `eval`, so the Lambda functio
 the job fields that reach the container before anything is submitted to AWS Batch
 (`api/lambda/validation.py`). All checks are allowlists:
 
-- `command` must be an `atx` invocation without shell operators (`;`, `|`, `&&`, `` ` ``, `$(`, `>`, ...). Applies to `POST /jobs` and every job in `POST /jobs/batch`.
+- `command` must be an `atx` invocation without shell operators (`;`, `|`, `&&`, `` ` ``, `$(`, `>`, ...) and with balanced quotes. Applies to `POST /jobs` and every job in `POST /jobs/batch`.
 - `source` must be an `https://` Git URL or an `s3://` path in this deployment's source bucket, using URL characters only (no `;`, `&`, quotes, spaces, ...).
 - `jobName` must be 1-128 letters, digits, hyphens or underscores.
 - `output` must stay under `transformations/` (no `..`, leading `/`, or other prefixes). All callers share this prefix; it does not isolate one caller's results from another's.
-- `environment` names must be on an allowlist: `ATX_SHELL_TIMEOUT`, `GIT_USER_EMAIL`, `GIT_USER_NAME`, `JAVA_VERSION`, `PYTHON_VERSION`, or any `CUSTOM_*` / `APP_*` name. Everything else (`AWS_*`, `S3_BUCKET`, `PATH`, `GIT_CONFIG_*`, `*_PROXY`, `NODE_OPTIONS`, ...) is rejected.
+- `environment` names must be on an allowlist: `ATX_SHELL_TIMEOUT`, `GIT_USER_EMAIL`, `GIT_USER_NAME`, `JAVA_VERSION`, `PYTHON_VERSION`, `NODE_VERSION`, or any `CUSTOM_*` / `APP_*` name. Everything else (`AWS_*`, `S3_BUCKET`, `PATH`, `GIT_CONFIG_*`, `*_PROXY`, `NODE_OPTIONS`, ...) is rejected.
 
-The container also shell-quotes the project path (derived from the repository URL or the
-top-level folder of an uploaded ZIP) before appending it to the command.
+The container also normalizes the project directory name (derived from the repository URL or
+the top-level folder of an uploaded ZIP) to `[A-Za-z0-9._-]`, refuses to run otherwise, and
+shell-quotes the path before appending it to the command. `POST /upload` sanitizes the
+filename the same way, so the returned `s3Path` is always a valid `source`.
 
 Unit tests for these rules are in `api/tests/` (`python -m pytest api/tests`).
 

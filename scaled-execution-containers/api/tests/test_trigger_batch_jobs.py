@@ -4,6 +4,8 @@ Unit tests for POST /jobs/batch (trigger_batch_jobs.py).
 The container runs the submitted command through `eval`, so every job in a
 bulk request must pass the same command/source validation as POST /jobs.
 """
+import json
+
 import pytest
 
 from conftest import api_event
@@ -95,3 +97,20 @@ def test_async_path_revalidates_command(bulk):
                         'jobs': [{'source': VALID_SRC, 'command': 'atx x; id',
                                   'jobName': 'repo1'}]}, ctx)
     batch.submit_job.assert_not_called()
+
+
+def test_batch_ids_are_unique_within_a_second(bulk):
+    mod, s3, _, _, ctx = bulk
+    body = bulk_body({'source': VALID_SRC, 'command': VALID_CMD})
+    ids = set()
+    for _ in range(5):
+        resp = mod.lambda_handler(api_event(body), ctx)
+        ids.add(json.loads(resp['body'])['batchId'])
+    assert len(ids) == 5
+
+
+def test_non_object_body_is_400(bulk):
+    mod, s3, _, lam, ctx = bulk
+    resp = mod.lambda_handler({'body': '[]'}, ctx)
+    assert resp['statusCode'] == 400
+    lam.invoke.assert_not_called()

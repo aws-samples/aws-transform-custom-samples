@@ -56,7 +56,9 @@ def lambda_handler(event, context):
     
     try:
         # Parse request body
-        body = json.loads(event.get('body', '{}'))
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return error_response(400, 'Request body must be a JSON object')
         
         # Validate required fields
         if not body.get('command'):
@@ -74,6 +76,10 @@ def lambda_handler(event, context):
                 validate_output(body['output'])
             if body.get('environment'):
                 validate_environment(body['environment'])
+            tags = body.get('tags') or {}
+            if not isinstance(tags, dict) or not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in tags.items()):
+                raise ValueError('tags must be an object of string: string pairs')
         except ValueError as e:
             return error_response(400, f'Invalid request: {str(e)}')
         
@@ -152,7 +158,7 @@ def lambda_handler(event, context):
                 'command': container_command,
                 'environment': environment
             },
-            tags=body.get('tags', {})
+            tags=tags
         )
         
         # Return success response
@@ -175,7 +181,7 @@ def lambda_handler(event, context):
         return error_response(400, 'Invalid JSON in request body')
     except Exception as e:
         print(f"Error: {str(e)}")
-        return error_response(500, f'Internal server error: {str(e)}')
+        return error_response(500, 'Internal server error')
 
 
 def error_response(status_code, message):

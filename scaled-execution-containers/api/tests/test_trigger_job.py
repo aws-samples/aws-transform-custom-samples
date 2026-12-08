@@ -168,7 +168,7 @@ def test_non_allowlisted_environment_is_rejected(single, name):
 
 @pytest.mark.parametrize('name', [
     'ATX_SHELL_TIMEOUT', 'GIT_USER_EMAIL', 'GIT_USER_NAME', 'JAVA_VERSION',
-    'PYTHON_VERSION', 'CUSTOM_VAR', 'APP_FEATURE_FLAG',
+    'PYTHON_VERSION', 'NODE_VERSION', 'CUSTOM_VAR', 'APP_FEATURE_FLAG',
 ])
 def test_allowlisted_environment_is_accepted(single, name):
     mod, batch = single
@@ -220,3 +220,46 @@ def test_s3_source_rejected_when_source_bucket_unset(single, monkeypatch):
                                          'source': 's3://any-bucket/app.zip'}), None)
     assert resp['statusCode'] == 400
     batch.submit_job.assert_not_called()
+
+
+@pytest.mark.parametrize('command', [
+    "atx custom def exec -n x -p y '",          # unclosed single quote
+    'atx custom def exec -n x "abc',            # unclosed double quote
+])
+def test_unbalanced_quotes_are_rejected(single, command):
+    """An open quote would swallow the container's appended -p path."""
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': command}), None)
+    assert resp['statusCode'] == 400
+    batch.submit_job.assert_not_called()
+
+
+def test_balanced_quotes_are_accepted(single):
+    mod, _ = single
+    resp = mod.lambda_handler(api_event(
+        {'command': 'atx custom def exec -n x --configuration "file://cfg.json"'}), None)
+    assert resp['statusCode'] == 200
+
+
+@pytest.mark.parametrize('body', ['[]', '"x"', '123'])
+def test_non_object_body_is_400(single, body):
+    mod, batch = single
+    resp = mod.lambda_handler({'body': body}, None)
+    assert resp['statusCode'] == 400
+    batch.submit_job.assert_not_called()
+
+
+@pytest.mark.parametrize('tags', ['x', ['a'], {'k': 1}])
+def test_invalid_tags_are_400(single, tags):
+    mod, batch = single
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD, 'tags': tags}), None)
+    assert resp['statusCode'] == 400
+    batch.submit_job.assert_not_called()
+
+
+def test_500_does_not_leak_exception_text(single):
+    mod, batch = single
+    batch.submit_job.side_effect = RuntimeError('secret internal detail')
+    resp = mod.lambda_handler(api_event({'command': VALID_CMD}), None)
+    assert resp['statusCode'] == 500
+    assert 'secret internal detail' not in resp['body']

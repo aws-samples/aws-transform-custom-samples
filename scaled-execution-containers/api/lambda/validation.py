@@ -8,6 +8,7 @@ AWS Batch sees them. All checks are allowlists. Not covered: the MCP config
 set via POST /mcp-config, which defines commands every job will launch.
 """
 import re
+import shlex
 
 # AWS Batch job name rules: 1-128 chars, letters/digits/hyphen/underscore,
 # starting with a letter or digit.
@@ -27,7 +28,7 @@ _MAX_OUTPUT_LEN = 512
 # only these names or names under the CUSTOM_ / APP_ prefixes.
 ALLOWED_ENV_NAMES = frozenset({
     'ATX_SHELL_TIMEOUT', 'GIT_USER_EMAIL', 'GIT_USER_NAME',
-    'JAVA_VERSION', 'PYTHON_VERSION',
+    'JAVA_VERSION', 'PYTHON_VERSION', 'NODE_VERSION',
 })
 ALLOWED_ENV_PREFIXES = ('CUSTOM_', 'APP_')
 _ENV_NAME_RE = re.compile(r'^[A-Z][A-Z0-9_]{0,127}$')
@@ -58,6 +59,12 @@ def validate_command(command):
             raise ValueError(f'Command contains dangerous pattern: {pattern!r}')
     if not _COMMAND_RE.match(command):
         raise ValueError('Command contains invalid characters')
+    # The container appends "-p <path>" and eval's the result; an unclosed
+    # quote would swallow that suffix and change how it is parsed.
+    try:
+        shlex.split(command)
+    except ValueError:
+        raise ValueError('Command has unbalanced quotes')
 
 
 def validate_source(source, source_bucket=None):
@@ -121,3 +128,11 @@ def validate_environment(environment):
             raise ValueError(f'Environment variable {name!r} must be a scalar')
         if len(str(value)) > _MAX_ENV_VALUE_LEN:
             raise ValueError(f'Environment variable {name!r} value is too long')
+
+
+def sanitize_upload_filename(filename):
+    """Reduce an upload filename to a safe S3 key segment ending in .zip."""
+    base = filename.replace('\\', '/').rsplit('/', 1)[-1]
+    stem = base[:-4] if base.lower().endswith('.zip') else base
+    stem = re.sub(r'[^A-Za-z0-9._-]', '_', stem).strip('.')[:200]
+    return f"{stem or 'upload'}.zip"

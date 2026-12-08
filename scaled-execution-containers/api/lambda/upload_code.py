@@ -23,6 +23,8 @@ import boto3
 import uuid
 from datetime import datetime, timedelta
 
+from validation import sanitize_upload_filename
+
 s3_client = boto3.client('s3')
 
 # Environment variables
@@ -41,7 +43,7 @@ def lambda_handler(event, context):
         expires_in = body.get('expiresIn', DEFAULT_EXPIRATION)
         
         # Validate inputs
-        if not filename:
+        if not filename or not isinstance(filename, str):
             return {
                 'statusCode': 400,
                 'headers': {'Content-Type': 'application/json'},
@@ -75,7 +77,9 @@ def lambda_handler(event, context):
         
         # Generate unique upload path
         upload_id = str(uuid.uuid4())
-        s3_key = f"uploads/{upload_id}/{filename}"
+        # Sanitize so the returned s3Path passes /jobs source validation and
+        # cannot carry path segments ("../") into the key.
+        s3_key = f"uploads/{upload_id}/{sanitize_upload_filename(filename)}"
         s3_path = f"s3://{SOURCE_BUCKET}/{s3_key}"
         
         # Generate presigned URL for PUT operation

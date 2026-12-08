@@ -139,7 +139,7 @@ python3 utilities/invoke-api.py \
 **Allowed environment variables:**
 - `ATX_SHELL_TIMEOUT` - Timeout in seconds for transformation (default: 43200 = 12 hours)
 - `GIT_USER_EMAIL`, `GIT_USER_NAME` - Git identity for commits made in the container
-- `JAVA_VERSION`, `PYTHON_VERSION`
+- `JAVA_VERSION`, `PYTHON_VERSION`, `NODE_VERSION`
 - Any name starting with `CUSTOM_` or `APP_` for your transformation needs (e.g. `CUSTOM_VAR`)
 
 Any other name is rejected with HTTP 400. This includes deployment settings (`S3_BUCKET`,

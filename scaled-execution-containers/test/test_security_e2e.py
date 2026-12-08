@@ -233,71 +233,75 @@ def main():
             for name, _ in roles.values():
                 delete_role(iam, name)
 
-    # ---------------- Input validation ----------------
-    print('\nInput validation (signed admin)')
-    probes = [
-        ('POST /jobs output outside transformations/ is rejected', '/jobs',
-         {'command': VALID_CMD, 'output': 'batch-jobs/e2e-probe/'}),
-        ('POST /jobs output with traversal is rejected', '/jobs',
-         {'command': VALID_CMD, 'output': 'transformations/../batch-jobs/'}),
-        ('POST /jobs reserved env S3_BUCKET is rejected', '/jobs',
-         {'command': VALID_CMD, 'environment': {'S3_BUCKET': 'e2e-probe-bucket'}}),
-        ('POST /jobs reserved env AWS_ACCESS_KEY_ID is rejected', '/jobs',
-         {'command': VALID_CMD, 'environment': {'AWS_ACCESS_KEY_ID': 'AKIAE2EPROBE'}}),
-        ('POST /jobs source with shell metacharacters is rejected', '/jobs',
-         {'command': VALID_CMD, 'source': 'https://example.invalid/r;echo;.git'}),
-        ('POST /jobs reserved env GIT_CONFIG_COUNT is rejected', '/jobs',
-         {'command': VALID_CMD, 'environment': {'GIT_CONFIG_COUNT': '1'}}),
-        ('POST /jobs empty optional fields still accepted (back-compat)', '/jobs',
-         {'command': VALID_CMD, 'jobName': 'e2e-probe-nulls', 'output': None,
-          'environment': None}),
-        ('POST /jobs invalid jobName is rejected', '/jobs',
-         {'command': VALID_CMD, 'jobName': '../e2e-probe'}),
-    ]
-    for name, path, body in probes:
-        s, b = call(endpoint, 'POST', path, body, creds=creds, region=args.region)
+    try:
+        # ---------------- Input validation ----------------
+        print('\nInput validation (signed admin)')
+        probes = [
+            ('POST /jobs output outside transformations/ is rejected', '/jobs',
+             {'command': VALID_CMD, 'output': 'batch-jobs/e2e-probe/'}),
+            ('POST /jobs output with traversal is rejected', '/jobs',
+             {'command': VALID_CMD, 'output': 'transformations/../batch-jobs/'}),
+            ('POST /jobs reserved env S3_BUCKET is rejected', '/jobs',
+             {'command': VALID_CMD, 'environment': {'S3_BUCKET': 'e2e-probe-bucket'}}),
+            ('POST /jobs reserved env AWS_ACCESS_KEY_ID is rejected', '/jobs',
+             {'command': VALID_CMD, 'environment': {'AWS_ACCESS_KEY_ID': 'AKIAE2EPROBE'}}),
+            ('POST /jobs source with shell metacharacters is rejected', '/jobs',
+             {'command': VALID_CMD, 'source': 'https://example.invalid/r;echo;.git'}),
+            ('POST /jobs reserved env GIT_CONFIG_COUNT is rejected', '/jobs',
+             {'command': VALID_CMD, 'environment': {'GIT_CONFIG_COUNT': '1'}}),
+            ('POST /jobs empty optional fields still accepted (back-compat)', '/jobs',
+             {'command': VALID_CMD, 'jobName': 'e2e-probe-nulls', 'output': None,
+              'environment': None}),
+            ('POST /jobs command with unbalanced quote is rejected', '/jobs',
+             {'command': "atx custom def exec -n x -p y '"}),
+            ('POST /jobs invalid jobName is rejected', '/jobs',
+             {'command': VALID_CMD, 'jobName': '../e2e-probe'}),
+        ]
+        for name, path, body in probes:
+            s, b = call(endpoint, 'POST', path, body, creds=creds, region=args.region)
+            track_job(s, b)
+            expected = 200 if 'still accepted' in name else 400
+            check(name, s == expected, f'HTTP {s}')
+
+        s, b = call(endpoint, 'POST', '/jobs/batch', {
+            'batchName': 'e2e-probe',
+            'jobs': [{'source': VALID_SRC, 'jobName': 'e2e-probe-inject',
+                      'command': 'atx custom def list; echo e2e-injection-probe'}]},
+            creds=creds, region=args.region)
+        check('POST /jobs/batch shell injection in command is rejected', s == 400, f'HTTP {s}')
+        if s == 200 and isinstance(b, dict) and b.get('batchId'):
+            # Baseline: the async worker submits the job; find and terminate it
+            for _ in range(12):
+                time.sleep(5)
+                bs, bb = call(endpoint, 'GET', f"/jobs/batch/{b['batchId']}", creds=creds,
+                              region=args.region)
+                if bs == 200 and isinstance(bb, dict):
+                    ids = [j.get('batchJobId') for j in bb.get('jobs', []) if j.get('batchJobId')]
+                    if ids:
+                        submitted_jobs.extend(ids)
+                        break
+
+        s, b = call(endpoint, 'POST', '/jobs', {'command': VALID_CMD, 'jobName': 'e2e-probe-valid',
+                                                'environment': {'CUSTOM_VAR': 'e2e'}},
+                    creds=creds, region=args.region)
         track_job(s, b)
-        expected = 200 if 'still accepted' in name else 400
-        check(name, s == expected, f'HTTP {s}')
+        check('POST /jobs valid request is still accepted', s == 200, f'HTTP {s}')
 
-    s, b = call(endpoint, 'POST', '/jobs/batch', {
-        'batchName': 'e2e-probe',
-        'jobs': [{'source': VALID_SRC, 'jobName': 'e2e-probe-inject',
-                  'command': 'atx custom def list; echo e2e-injection-probe'}]},
-        creds=creds, region=args.region)
-    check('POST /jobs/batch shell injection in command is rejected', s == 400, f'HTTP {s}')
-    if s == 200 and isinstance(b, dict) and b.get('batchId'):
-        # Baseline: the async worker submits the job; find and terminate it
-        for _ in range(12):
-            time.sleep(5)
-            bs, bb = call(endpoint, 'GET', f"/jobs/batch/{b['batchId']}", creds=creds,
-                          region=args.region)
-            if bs == 200 and isinstance(bb, dict):
-                ids = [j.get('batchJobId') for j in bb.get('jobs', []) if j.get('batchJobId')]
-                if ids:
-                    submitted_jobs.extend(ids)
-                    break
-
-    s, b = call(endpoint, 'POST', '/jobs', {'command': VALID_CMD, 'jobName': 'e2e-probe-valid',
-                                            'environment': {'CUSTOM_VAR': 'e2e'}},
-                creds=creds, region=args.region)
-    track_job(s, b)
-    check('POST /jobs valid request is still accepted', s == 200, f'HTTP {s}')
-
-    # ---------------- Cleanup ----------------
-    # Also sweep by name: async /jobs/batch submissions may not be listed yet
-    time.sleep(10)
-    for st in ('SUBMITTED', 'PENDING', 'RUNNABLE', 'STARTING', 'RUNNING'):
-        for j in batch.list_jobs(jobQueue='atx-job-queue', jobStatus=st)['jobSummaryList']:
-            if j['jobName'].startswith('e2e-probe') and j['jobId'] not in submitted_jobs:
-                submitted_jobs.append(j['jobId'])
-    for job_id in submitted_jobs:
-        try:
-            batch.terminate_job(jobId=job_id, reason='atx security e2e probe')
-        except Exception as e:  # noqa: BLE001
-            print(f'  warning: could not terminate {job_id}: {e}')
-    if submitted_jobs:
-        print(f'\nTerminated {len(submitted_jobs)} probe job(s): {", ".join(submitted_jobs)}')
+    finally:
+        # ---------------- Cleanup ----------------
+        # Also sweep by name: async /jobs/batch submissions may not be listed yet
+        time.sleep(10)
+        for st in ('SUBMITTED', 'PENDING', 'RUNNABLE', 'STARTING', 'RUNNING'):
+            for j in batch.list_jobs(jobQueue='atx-job-queue', jobStatus=st)['jobSummaryList']:
+                if j['jobName'].startswith('e2e-probe') and j['jobId'] not in submitted_jobs:
+                    submitted_jobs.append(j['jobId'])
+        for job_id in submitted_jobs:
+            try:
+                batch.terminate_job(jobId=job_id, reason='atx security e2e probe')
+            except Exception as e:  # noqa: BLE001
+                print(f'  warning: could not terminate {job_id}: {e}')
+        if submitted_jobs:
+            print(f'\nTerminated {len(submitted_jobs)} probe job(s): {", ".join(submitted_jobs)}')
 
     failed = [r for r in results if not r[1]]
     print(f'\n{len(results) - len(failed)} passed, {len(failed)} failed')

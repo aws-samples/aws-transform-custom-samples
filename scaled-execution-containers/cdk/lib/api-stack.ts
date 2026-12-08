@@ -266,6 +266,10 @@ export class ApiStack extends cdk.Stack {
       // OPTIONS methods would be denied by the resource policy anyway.
     });
 
+    // A REST API policy change only takes effect after a new deployment;
+    // include it in the deployment hash so policy-only edits redeploy.
+    this.api.latestDeployment?.addToLogicalId({ policy: apiPolicy.toJSON() });
+
     // Request validator for API Gateway
     const requestValidator = new apigateway.RequestValidator(this, 'RequestValidator', {
       restApi: this.api,

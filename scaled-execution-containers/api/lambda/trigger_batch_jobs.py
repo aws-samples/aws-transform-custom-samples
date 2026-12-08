@@ -3,6 +3,7 @@ import boto3
 import os
 from datetime import datetime
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from validation import (
@@ -43,7 +44,9 @@ def lambda_handler(event, context):
 def handle_sync_request(event, context):
     """Handle initial request - upload to S3 and invoke async"""
     try:
-        body = json.loads(event.get('body', '{}'))
+        body = json.loads(event.get('body') or '{}')
+        if not isinstance(body, dict):
+            return error_response(400, 'Request body must be a JSON object')
         
         if 'jobs' not in body or not body['jobs']:
             return error_response(400, 'Missing or empty jobs array')
@@ -95,7 +98,8 @@ def handle_sync_request(event, context):
                 job['jobName'] = job_name
         
         # Generate batch ID
-        batch_id = f"batch-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
+        # uuid suffix: two requests in the same second must not share S3 keys
+        batch_id = f"batch-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
         
         # Upload input to source bucket
         source_bucket = os.environ['SOURCE_BUCKET']
@@ -136,7 +140,7 @@ def handle_sync_request(event, context):
         
     except Exception as e:
         print(f"Error in sync handler: {str(e)}")
-        return error_response(500, str(e))
+        return error_response(500, 'Internal server error')
 
 def handle_async_processing(event, context):
     """Process jobs asynchronously"""
